@@ -8,7 +8,7 @@ import type {
   UsuarioCrudo,
   MarcacionCruda,
 } from '../types';
-import { esFechaFutura, formatLima } from '../utils/datetime';
+import { esFechaFutura, fechaDeHoy, formatLima } from '../utils/datetime';
 import { logger } from '../utils/logger';
 import { procesarMarcacionesNuevas, type MarcaNueva } from './calculo.service';
 import { sincronizarMarcacion } from './hecom-sync.service';
@@ -198,15 +198,57 @@ export async function ingerirUsuarios(
     ignoradas: 0,
   };
   for (const usuario of usuarios) {
-    const [antes] = await pool.query<IdFila[]>(
-      'SELECT id FROM asist_empleados WHERE pin = ? LIMIT 1',
+    const [antes] = await pool.query<EmpleadoPrevioFila[]>(
+      'SELECT id, nombre, origen FROM asist_empleados WHERE pin = ? LIMIT 1',
       [usuario.pin],
     );
     await asegurarEmpleado(pool, usuario.pin, usuario.nombre, origen, usuario.privilegio, usuario.tarjeta, usuario.grupo);
-    if (antes.length === 0) stats.insertadas += 1;
-    else stats.duplicadas += 1;
+    const previo = antes[0];
+    if (!previo) {
+      stats.insertadas += 1;
+      continue;
+    }
+    stats.duplicadas += 1;
+    const marcador = `Empleado ${usuario.pin}`;
+    if (previo.origen !== 'manual' && previo.nombre === marcador && usuario.nombre !== marcador) {
+      void reenviarUltimaMarcaDeHoy(usuario.pin).catch((error: unknown) => {
+        logger.error('No se pudo reenviar a Hecom Club el nombre actualizado', { pin: usuario.pin, error });
+      });
+    }
   }
   return stats;
+}
+
+interface EmpleadoPrevioFila extends RowDataPacket {
+  id: number;
+  nombre: string;
+  origen: OrigenEmpleado;
+}
+
+interface MarcaHoyFila extends RowDataPacket {
+  id: number;
+  pin: string;
+  fecha_hora: string;
+  tipo_evento: number;
+}
+
+/**
+ * El reloj envio el nombre real de un PIN que hasta ahora tenia el nombre provisional.
+ * Reenvia la ultima marcacion de hoy para que Hecom Club reemplace ese nombre.
+ */
+async function reenviarUltimaMarcaDeHoy(pin: string): Promise<void> {
+  const hoy = fechaDeHoy();
+  const [filas] = await pool.query<MarcaHoyFila[]>(
+    `SELECT id, pin, fecha_hora, tipo_evento
+     FROM asist_marcaciones
+     WHERE pin = ? AND fecha_hora >= ? AND fecha_hora <= ?
+     ORDER BY fecha_hora DESC, id DESC
+     LIMIT 1`,
+    [pin, `${hoy} 00:00:00`, `${hoy} 23:59:59`],
+  );
+  const marca = filas[0];
+  if (!marca) return;
+  await sincronizarMarcacion(marca);
 }
 
 interface ComandoFila extends RowDataPacket {
