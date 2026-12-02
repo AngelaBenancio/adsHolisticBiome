@@ -44,6 +44,7 @@ export function Empleados() {
 
   async function asignar(empleadoId: number, turnoId: string, vigenteDesde: string) {
     setError('');
+    setAviso('');
     if (!turnoId || !vigenteDesde) return;
     try {
       await consultar(`/api/empleados/${empleadoId}/turno`, {
@@ -53,6 +54,23 @@ export function Empleados() {
       await cargar();
     } catch (fallo) {
       setError(fallo instanceof Error ? fallo.message : 'No se pudo asignar el turno');
+    }
+  }
+
+  async function renombrar(empleadoId: number, nuevoNombre: string): Promise<boolean> {
+    setError('');
+    setAviso('');
+    try {
+      await consultar(`/api/empleados/${empleadoId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ nombre: nuevoNombre }),
+      });
+      setAviso('Nombre actualizado.');
+      await cargar();
+      return true;
+    } catch (fallo) {
+      setError(fallo instanceof Error ? fallo.message : 'No se pudo actualizar el nombre');
+      return false;
     }
   }
 
@@ -76,7 +94,7 @@ export function Empleados() {
         <div className="space-y-3">
           <Campo etiqueta="Buscar" value={q} onChange={(evento) => setQ(evento.target.value)} />
           {empleados.map((empleado) => (
-            <Ficha key={empleado.id} empleado={empleado} turnos={turnos} onAsignar={asignar} />
+            <Ficha key={empleado.id} empleado={empleado} turnos={turnos} onAsignar={asignar} onRenombrar={renombrar} />
           ))}
           {empleados.length === 0 ? <Panel className="p-6 text-mist">Todavía no hay colaboradores.</Panel> : null}
         </div>
@@ -89,17 +107,81 @@ function Ficha({
   empleado,
   turnos,
   onAsignar,
+  onRenombrar,
 }: {
   empleado: Empleado;
   turnos: Turno[];
   onAsignar: (empleadoId: number, turnoId: string, vigenteDesde: string) => Promise<void>;
+  onRenombrar: (empleadoId: number, nombre: string) => Promise<boolean>;
 }) {
   const [turnoId, setTurnoId] = useState(empleado.turno ? String(empleado.turno.id) : '');
   const [desde, setDesde] = useState(empleado.turno?.vigente_desde ?? new Date().toISOString().slice(0, 10));
+  const [editando, setEditando] = useState(false);
+  const [nombre, setNombre] = useState(empleado.nombre);
+  const [guardando, setGuardando] = useState(false);
+
+  async function guardarNombre(evento: FormEvent) {
+    evento.preventDefault();
+    const limpio = nombre.trim();
+    if (!limpio) return;
+    if (limpio === empleado.nombre) {
+      setEditando(false);
+      return;
+    }
+    setGuardando(true);
+    try {
+      const ok = await onRenombrar(empleado.id, limpio);
+      if (ok) setEditando(false);
+    } finally {
+      setGuardando(false);
+    }
+  }
+
   return (
     <Panel className="grid gap-3 p-4 md:grid-cols-[1fr_auto] md:items-end">
       <div>
-        <p className="font-semibold">{empleado.nombre}</p>
+        {editando ? (
+          <form className="mb-1 flex flex-wrap items-center gap-2" onSubmit={guardarNombre}>
+            <input
+              type="text"
+              value={nombre}
+              maxLength={150}
+              onChange={(evento) => setNombre(evento.target.value)}
+              aria-label={`Nombre para PIN ${empleado.pin}`}
+              className="w-full max-w-xs rounded-xl border border-line bg-white px-3 py-1.5 text-sm outline-none focus:border-ink"
+              required
+              autoFocus
+            />
+            <Boton type="submit" disabled={guardando}>
+              {guardando ? 'Guardando...' : 'Guardar'}
+            </Boton>
+            <Boton
+              type="button"
+              variante="secundario"
+              disabled={guardando}
+              onClick={() => {
+                setNombre(empleado.nombre);
+                setEditando(false);
+              }}
+            >
+              Cancelar
+            </Boton>
+          </form>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="font-semibold">{empleado.nombre}</p>
+            <button
+              type="button"
+              onClick={() => {
+                setNombre(empleado.nombre);
+                setEditando(true);
+              }}
+              className="rounded-full border border-line px-2.5 py-0.5 text-xs font-semibold text-mist hover:border-ink hover:text-ink"
+            >
+              Editar
+            </button>
+          </div>
+        )}
         <p className="text-sm text-mist">
           PIN {empleado.pin}
           {empleado.turno ? ` · ${empleado.turno.nombre} desde ${empleado.turno.vigente_desde}` : ' · sin turno'}
